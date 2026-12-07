@@ -136,6 +136,7 @@ const COMPARISON_ITEMS = [
 
 const SERVICE_AREAS = [
   'Dallas',
+  'Garland',
   'Addison',
   'Carrollton',
   'Plano',
@@ -206,11 +207,44 @@ const SERVICE_ZIPS = new Set([
   '75001', '75006', '75007', '75019', '75024', '75025', '75028', '75034', '75035', '75056',
   '75057', '75063', '75067', '75204', '75205', '75206', '75209', '75214', '75218', '75219',
   '75225', '75230', '75231', '75240', '75243', '75248', '75252', '75254', '75287',
+  // Garland
+  '75040', '75041', '75042', '75043', '75044', '75048',
 ]);
 
-// Today's date in the business time zone (Dallas), not UTC, so evening
-// customers can still pick same-day pickup. en-CA formats as YYYY-MM-DD.
-const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+const BUSINESS_TIME_ZONE = 'America/Chicago';
+// Same-day pickup (today's date or the rush add-on) can only be booked before
+// this hour, Dallas time. Keep in sync with SAME_DAY_CUTOFF_HOUR in api/bookings.ts.
+const SAME_DAY_CUTOFF_HOUR = 11;
+
+// Current date (YYYY-MM-DD) and hour in the business time zone (Dallas), not
+// the visitor's device or UTC.
+const getBusinessClock = (now: Date = new Date()) => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: BUSINESS_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const part = (type: string) => parts.find(p => p.type === type)?.value || '';
+  const hour = Number(part('hour'));
+  return {
+    date: `${part('year')}-${part('month')}-${part('day')}`,
+    sameDayOpen: hour < SAME_DAY_CUTOFF_HOUR,
+  };
+};
+
+const addDaysToDate = (date: string, days: number) => {
+  const parsed = new Date(`${date}T12:00:00.000Z`);
+  parsed.setUTCDate(parsed.getUTCDate() + days);
+  return parsed.toISOString().slice(0, 10);
+};
+
+// Earliest date a customer can book: today before the cutoff, tomorrow after.
+const getEarliestPickupDate = (clock = getBusinessClock()) => (
+  clock.sameDayOpen ? clock.date : addDaysToDate(clock.date, 1)
+);
 
 const fileToBookingPhoto = (file: File): Promise<BookingPhotoPayload> => (
   new Promise((resolve, reject) => {
@@ -448,7 +482,7 @@ const AdminDashboard = () => {
   const selectedBooking = bookings.find(booking => booking.id === selectedId) || bookings[0];
   const filteredBookings = bookings.filter(booking => statusFilter === 'all' || booking.status === statusFilter);
   const openBookings = bookings.filter(booking => !['completed', 'cancelled'].includes(booking.status)).length;
-  const todaysBookings = bookings.filter(booking => booking.pickup_date === today).length;
+  const todaysBookings = bookings.filter(booking => booking.pickup_date === getBusinessClock().date).length;
 
   const fetchBookings = async () => {
     setIsLoading(true);
@@ -810,6 +844,27 @@ function BookingApp() {
     pickupDate: '',
     pickupWindow: '',
   });
+  const [businessClock, setBusinessClock] = useState(() => getBusinessClock());
+  const sameDayClosed = !businessClock.sameDayOpen;
+  const earliestPickupDate = getEarliestPickupDate(businessClock);
+
+  // Re-check the Dallas clock every minute so a page left open past 11 AM
+  // stops offering same-day pickup without a refresh.
+  useEffect(() => {
+    const timer = window.setInterval(() => setBusinessClock(getBusinessClock()), 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (sameDayClosed) {
+      setRush(false);
+    }
+    setCheckoutForm(prev => (
+      prev.pickupDate && prev.pickupDate < earliestPickupDate
+        ? { ...prev, pickupDate: '', pickupWindow: '' }
+        : prev
+    ));
+  }, [sameDayClosed, earliestPickupDate]);
 
   const addToCart = (item: Item) => {
     setCart(prev => {
@@ -959,6 +1014,14 @@ function BookingApp() {
 
       if (!/^\d{5}$/.test(serviceZip)) {
         throw new Error('Please enter a valid 5-digit ZIP code.');
+      }
+
+      const clockAtSubmit = getBusinessClock();
+      if (!clockAtSubmit.sameDayOpen && checkoutForm.pickupDate === clockAtSubmit.date) {
+        throw new Error('Same-day pickup closes at 11 AM. Please choose tomorrow or later.');
+      }
+      if (!clockAtSubmit.sameDayOpen && rush) {
+        throw new Error('Same-day rush pickup closes at 11 AM. Please remove the rush add-on.');
       }
 
       const photo = photoFile ? await fileToBookingPhoto(photoFile) : null;
@@ -1263,7 +1326,7 @@ function BookingApp() {
             <p className="text-[10px] font-black uppercase tracking-[0.25em] text-orange-500">Local Junk Removal</p>
             <h2 className="mt-2 text-3xl font-black uppercase italic tracking-tight text-white">Dallas Service Areas</h2>
             <p className="mt-4 text-sm leading-relaxed text-zinc-500">
-              Junk Ninjas is built for fast curbside junk removal across Dallas and nearby DFW neighborhoods.
+              Junk Ninjas is built for fast curbside junk removal across Dallas, Garland, and nearby DFW neighborhoods.
             </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -1284,7 +1347,7 @@ function BookingApp() {
               <div>
                 <p className="text-[10px] font-black uppercase tracking-[0.25em] text-orange-500">Service Area Check</p>
                 <h2 className="mt-2 text-2xl font-black uppercase tracking-tight text-white">Confirm Your ZIP</h2>
-                <p className="mt-1 text-sm text-zinc-500">Dallas and nearby DFW neighborhoods are live for online booking.</p>
+                <p className="mt-1 text-sm text-zinc-500">Dallas, Garland, and nearby DFW neighborhoods are live for online booking.</p>
               </div>
               <div className="sm:w-64">
                 <label className="sr-only" htmlFor="service-zip">ZIP code</label>
@@ -1347,12 +1410,22 @@ function BookingApp() {
               <span className="text-[10px] text-zinc-500 font-bold uppercase tracking-[0.2em]">Optional Enhancements</span>
             </div>
             <div className="space-y-4 max-w-2xl">
-              <label className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-zinc-800 border cursor-pointer hover:border-orange-500 transition-colors ${rush ? 'border-orange-500 bg-orange-600/10' : 'border-zinc-700'}`}>
+              <label className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-zinc-800 border transition-colors ${sameDayClosed ? 'cursor-not-allowed border-zinc-800 opacity-60' : `cursor-pointer hover:border-orange-500 ${rush ? 'border-orange-500 bg-orange-600/10' : 'border-zinc-700'}`}`}>
                 <div className="flex items-center gap-3">
-                  <input type="checkbox" checked={rush} onChange={e => setRush(e.target.checked)} className="w-5 h-5 accent-orange-500" />
+                  <input
+                    type="checkbox"
+                    checked={rush}
+                    disabled={sameDayClosed}
+                    onChange={e => setRush(e.target.checked)}
+                    className="w-5 h-5 accent-orange-500 disabled:cursor-not-allowed"
+                  />
                   <div className="flex-1">
                     <span className="font-bold text-sm text-white">Same-Day Rush Pickup</span>
-                    <p className="text-zinc-500 text-xs hidden sm:block mt-0.5">We'll get it out of your way today.</p>
+                    {sameDayClosed ? (
+                      <p className="text-orange-400 text-xs mt-0.5">Same-day booking closes at 11 AM. Book now for tomorrow, or check back before 11 AM.</p>
+                    ) : (
+                      <p className="text-zinc-500 text-xs hidden sm:block mt-0.5">Book by 11 AM and we'll get it out of your way today.</p>
+                    )}
                   </div>
                 </div>
                 <span className="font-black text-orange-500 pl-8 sm:pl-0">+$75</span>
@@ -1567,12 +1640,30 @@ function BookingApp() {
                           <label className="block text-[10px] font-bold text-zinc-500 mb-1 uppercase tracking-widest">Pickup Date</label>
                           <input
                             required
-                            min={today}
+                            min={earliestPickupDate}
                             type="date"
                             value={checkoutForm.pickupDate}
-                            onChange={e => setCheckoutForm(prev => ({ ...prev, pickupDate: e.target.value, pickupWindow: '' }))}
+                            onChange={e => {
+                              const pickupDate = e.target.value;
+                              // Typed or pasted dates can skip the picker's min, so
+                              // reject anything before the earliest bookable day.
+                              if (pickupDate && pickupDate < earliestPickupDate) {
+                                setFormError(sameDayClosed
+                                  ? 'Same-day pickup closes at 11 AM. Please choose tomorrow or later.'
+                                  : 'The pickup date cannot be in the past.');
+                                setCheckoutForm(prev => ({ ...prev, pickupDate: '', pickupWindow: '' }));
+                                return;
+                              }
+                              setFormError('');
+                              setCheckoutForm(prev => ({ ...prev, pickupDate, pickupWindow: '' }));
+                            }}
                             className="w-full bg-black border border-zinc-700 px-3 py-3 text-white focus:border-orange-500 focus:ring-1 focus:ring-orange-500 [color-scheme:dark] outline-none"
                           />
+                          {sameDayClosed ? (
+                            <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-zinc-500">
+                              Same-day booking closes at 11 AM. Earliest pickup is tomorrow.
+                            </p>
+                          ) : null}
                         </div>
                         <div>
                           <label className="block text-[10px] font-bold text-zinc-500 mb-1 uppercase tracking-widest">4-Hour Time Window</label>
@@ -1697,7 +1788,7 @@ function BookingApp() {
           <div className="flex flex-col gap-4 border-b border-zinc-900 pb-8 text-center sm:flex-row sm:items-center sm:justify-between sm:text-left">
             <div>
               <p className="text-lg font-black uppercase tracking-tight text-white">Junk Ninjas Junk Removal Dallas</p>
-              <p className="mt-1 text-sm font-medium">Flat-rate curbside junk pickup across Dallas and North DFW.</p>
+              <p className="mt-1 text-sm font-medium">Flat-rate curbside junk pickup across Dallas, Garland, and North DFW.</p>
             </div>
             <a href={BUSINESS_PHONE_HREF} className="font-black uppercase tracking-widest text-orange-500 hover:text-orange-400">
               Call/Text {BUSINESS_PHONE}

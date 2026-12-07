@@ -84,6 +84,8 @@ const SERVICE_ZIPS = new Set([
   '75001', '75006', '75007', '75019', '75024', '75025', '75028', '75034', '75035', '75056',
   '75057', '75063', '75067', '75204', '75205', '75206', '75209', '75214', '75218', '75219',
   '75225', '75230', '75231', '75240', '75243', '75248', '75252', '75254', '75287',
+  // Garland
+  '75040', '75041', '75042', '75043', '75044', '75048',
 ]);
 
 const MAX_ITEM_QUANTITY = 20;
@@ -130,9 +132,19 @@ const formatMoney = (amount: number) => `$${Number(amount || 0).toLocaleString('
 
 // Today's date (YYYY-MM-DD) in the business time zone, so late-evening
 // bookings are not rejected because UTC has already rolled over.
-const businessToday = () => new Intl.DateTimeFormat('en-CA', {
+const businessToday = (now: Date = new Date()) => new Intl.DateTimeFormat('en-CA', {
   timeZone: googleCalendarTimeZone,
-}).format(new Date());
+}).format(now);
+
+// Same-day pickup (today's date or the rush add-on) can only be booked before
+// this hour, business time. Keep in sync with SAME_DAY_CUTOFF_HOUR in src/App.tsx.
+const SAME_DAY_CUTOFF_HOUR = 11;
+
+const businessHour = (now: Date = new Date()) => Number(new Intl.DateTimeFormat('en-US', {
+  timeZone: googleCalendarTimeZone,
+  hour: '2-digit',
+  hourCycle: 'h23',
+}).format(now));
 
 const isValidDateString = (value: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -182,8 +194,14 @@ const validateBooking = (payload: BookingPayload): { error?: string; booking?: V
   if (!isValidDateString(pickupDate)) {
     return { error: 'Please provide a valid pickup date (YYYY-MM-DD).' };
   }
-  if (pickupDate < businessToday()) {
+  const now = new Date();
+  const today = businessToday(now);
+  const sameDayOpen = businessHour(now) < SAME_DAY_CUTOFF_HOUR;
+  if (pickupDate < today) {
     return { error: 'The pickup date cannot be in the past.' };
+  }
+  if (pickupDate === today && !sameDayOpen) {
+    return { error: 'Same-day pickup closes at 11 AM. Please choose tomorrow or later.' };
   }
 
   const pickupWindow = String(payload.pickupWindow || '');
@@ -235,6 +253,9 @@ const validateBooking = (payload: BookingPayload): { error?: string; booking?: V
       return { error: `Unknown add-on: ${id || '(missing id)'}` };
     }
     addOnIds.add(id);
+  }
+  if (addOnIds.has('rush') && !sameDayOpen) {
+    return { error: 'Same-day rush pickup closes at 11 AM. Please remove the rush add-on.' };
   }
   const addOns: AddOnLine[] = Array.from(addOnIds).map(id => ({
     id,
