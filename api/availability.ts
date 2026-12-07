@@ -1,8 +1,10 @@
 import {
+  getBusinessNow,
   getCalendarClient,
   googleCalendarId,
   googleCalendarTimeZone,
   isGoogleCalendarConfigured,
+  isWindowTooSoon,
   pickupWindowTimes,
   rangesOverlap,
 } from './_calendar.js';
@@ -11,6 +13,8 @@ type AvailabilityWindow = {
   id: string;
   label: string;
   available: boolean;
+  // Why a window is unavailable: already booked, or too late to book today.
+  reason?: 'booked' | 'too_soon';
 };
 
 const timeToMinutes = (time: string) => {
@@ -92,12 +96,18 @@ export default async function handler(request: any, response: any) {
     return response.status(400).json({ error: 'A valid date query parameter is required.' });
   }
 
+  const businessNow = getBusinessNow();
+
   if (!googleCalendarId || !isGoogleCalendarConfigured()) {
-    const windows: AvailabilityWindow[] = Object.entries(pickupWindowTimes).map(([id, window]) => ({
-      id,
-      label: window.label,
-      available: true,
-    }));
+    const windows: AvailabilityWindow[] = Object.entries(pickupWindowTimes).map(([id, window]) => {
+      const tooSoon = isWindowTooSoon(date, id, businessNow);
+      return {
+        id,
+        label: window.label,
+        available: !tooSoon,
+        ...(tooSoon ? { reason: 'too_soon' as const } : {}),
+      };
+    });
 
     return response.status(200).json({
       configured: false,
@@ -133,11 +143,14 @@ export default async function handler(request: any, response: any) {
 
     const windows: AvailabilityWindow[] = Object.entries(pickupWindowTimes).map(([id, window]) => {
       const isBusy = busyPeriods.some(busy => windowOverlapsBusyPeriod(date, id, busy));
+      const tooSoon = isWindowTooSoon(date, id, businessNow);
+      const reason = tooSoon ? 'too_soon' as const : isBusy ? 'booked' as const : undefined;
 
       return {
         id,
         label: window.label,
-        available: !isBusy,
+        available: !reason,
+        ...(reason ? { reason } : {}),
       };
     });
 

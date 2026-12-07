@@ -65,6 +65,7 @@ type AvailabilityWindow = {
   id: string;
   label: string;
   available: boolean;
+  reason?: 'booked' | 'too_soon';
 };
 
 const defaultPickupWindows: AvailabilityWindow[] = [
@@ -866,6 +867,21 @@ function BookingApp() {
     ));
   }, [sameDayClosed, earliestPickupDate]);
 
+  // Same-day pickup is the rush service: today's date and the rush add-on
+  // always go together (the booking API enforces the same rule).
+  const updateRush = (checked: boolean) => {
+    setRush(checked);
+    setCheckoutForm(prev => {
+      if (checked && prev.pickupDate !== businessClock.date) {
+        return { ...prev, pickupDate: businessClock.date, pickupWindow: '' };
+      }
+      if (!checked && prev.pickupDate === businessClock.date) {
+        return { ...prev, pickupDate: '', pickupWindow: '' };
+      }
+      return prev;
+    });
+  };
+
   const addToCart = (item: Item) => {
     setCart(prev => {
       const existing = prev.find(i => i.id === item.id);
@@ -1023,6 +1039,11 @@ function BookingApp() {
       if (!clockAtSubmit.sameDayOpen && rush) {
         throw new Error('Same-day rush pickup closes at 11 AM. Please remove the rush add-on.');
       }
+      if (rush !== (checkoutForm.pickupDate === clockAtSubmit.date)) {
+        throw new Error(rush
+          ? 'The Same-Day Rush add-on only applies to pickups today. Remove it or choose today.'
+          : 'Same-day pickup includes the Same-Day Rush add-on. Add it or choose another day.');
+      }
 
       const photo = photoFile ? await fileToBookingPhoto(photoFile) : null;
       const response = await fetch('/api/bookings', {
@@ -1101,7 +1122,7 @@ function BookingApp() {
           <span>
             {paymentResult === 'success'
               ? 'Payment received. Your pickup request is saved and we will follow up by text.'
-              : `Payment was not completed, but your booking request was saved as unpaid. We will text you to confirm details, or call/text us at ${BUSINESS_PHONE}.`}
+              : `Payment was not completed, so your pickup is not confirmed yet. We hold your window for 30 minutes. Call/text us at ${BUSINESS_PHONE} to finish booking.`}
           </span>
           <button
             type="button"
@@ -1416,7 +1437,7 @@ function BookingApp() {
                     type="checkbox"
                     checked={rush}
                     disabled={sameDayClosed}
-                    onChange={e => setRush(e.target.checked)}
+                    onChange={e => updateRush(e.target.checked)}
                     className="w-5 h-5 accent-orange-500 disabled:cursor-not-allowed"
                   />
                   <div className="flex-1">
@@ -1655,6 +1676,7 @@ function BookingApp() {
                                 return;
                               }
                               setFormError('');
+                              setRush(pickupDate === businessClock.date);
                               setCheckoutForm(prev => ({ ...prev, pickupDate, pickupWindow: '' }));
                             }}
                             className="w-full bg-black border border-zinc-700 px-3 py-3 text-white focus:border-orange-500 focus:ring-1 focus:ring-orange-500 [color-scheme:dark] outline-none"
@@ -1662,6 +1684,10 @@ function BookingApp() {
                           {sameDayClosed ? (
                             <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-zinc-500">
                               Same-day booking closes at 11 AM. Earliest pickup is tomorrow.
+                            </p>
+                          ) : checkoutForm.pickupDate === businessClock.date ? (
+                            <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-orange-400">
+                              Today's pickup includes the $75 same-day rush fee.
                             </p>
                           ) : null}
                         </div>
@@ -1677,7 +1703,7 @@ function BookingApp() {
                             <option value="">{isCheckingAvailability ? 'Checking availability...' : 'Select Window'}</option>
                             {pickupWindows.map(window => (
                               <option key={window.id} value={window.id} disabled={!window.available}>
-                                {window.label}{window.available ? '' : ' - Booked'}
+                                {window.label}{window.available ? '' : window.reason === 'too_soon' ? ' - Too soon for today' : ' - Booked'}
                               </option>
                             ))}
                           </select>

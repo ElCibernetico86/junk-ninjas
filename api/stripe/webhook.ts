@@ -1,5 +1,6 @@
 import Stripe from 'stripe';
 import { createClient } from '@supabase/supabase-js';
+import { deleteBookingCalendarEvents } from '../_calendar.js';
 
 export const config = {
   api: {
@@ -117,12 +118,36 @@ export default async function handler(request: any, response: any) {
     const bookingId = session.metadata?.bookingId;
 
     if (bookingId) {
-      await supabase
+      const { data: booking } = await supabase
         .from('bookings')
-        .update({
-          payment_status: 'failed',
-        })
-        .eq('id', bookingId);
+        .select('id, payment_status, notes')
+        .eq('id', bookingId)
+        .maybeSingle();
+
+      // Never release a window that has already been paid for.
+      if (booking && booking.payment_status !== 'paid') {
+        // Release the pickup window so other customers can book it.
+        let released = 0;
+        try {
+          released = await deleteBookingCalendarEvents(bookingId);
+        } catch (calendarError) {
+          console.error('Stripe webhook: could not release calendar hold:', bookingId, calendarError);
+        }
+
+        const expiryNote = released
+          ? 'Checkout expired without payment. Pickup window released on the calendar.'
+          : 'Checkout expired without payment.';
+
+        await supabase
+          .from('bookings')
+          .update({
+            payment_status: 'failed',
+            notes: booking.notes ? `${booking.notes}\n${expiryNote}` : expiryNote,
+          })
+          .eq('id', bookingId);
+
+        console.log('Stripe webhook: checkout expired:', { bookingId, calendarEventsReleased: released });
+      }
     }
   }
 

@@ -2,11 +2,13 @@ import { createClient } from '@supabase/supabase-js';
 import { Resend } from 'resend';
 import Stripe from 'stripe';
 import {
+  getBusinessNow,
   getCalendarClient,
   getWindowDateTimes,
   googleCalendarId,
   googleCalendarTimeZone,
   isGoogleCalendarConfigured,
+  isWindowTooSoon,
   pickupWindowTimes,
 } from './_calendar.js';
 import { getClientIp, isRateLimited } from './_ratelimit.js';
@@ -130,22 +132,6 @@ const escapeHtml = (value: unknown) => String(value ?? '')
 
 const formatMoney = (amount: number) => `$${Number(amount || 0).toLocaleString('en-US')}`;
 
-// Today's date (YYYY-MM-DD) in the business time zone, so late-evening
-// bookings are not rejected because UTC has already rolled over.
-const businessToday = (now: Date = new Date()) => new Intl.DateTimeFormat('en-CA', {
-  timeZone: googleCalendarTimeZone,
-}).format(now);
-
-// Same-day pickup (today's date or the rush add-on) can only be booked before
-// this hour, business time. Keep in sync with SAME_DAY_CUTOFF_HOUR in src/App.tsx.
-const SAME_DAY_CUTOFF_HOUR = 11;
-
-const businessHour = (now: Date = new Date()) => Number(new Intl.DateTimeFormat('en-US', {
-  timeZone: googleCalendarTimeZone,
-  hour: '2-digit',
-  hourCycle: 'h23',
-}).format(now));
-
 const isValidDateString = (value: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return false;
@@ -194,9 +180,9 @@ const validateBooking = (payload: BookingPayload): { error?: string; booking?: V
   if (!isValidDateString(pickupDate)) {
     return { error: 'Please provide a valid pickup date (YYYY-MM-DD).' };
   }
-  const now = new Date();
-  const today = businessToday(now);
-  const sameDayOpen = businessHour(now) < SAME_DAY_CUTOFF_HOUR;
+  const businessNow = getBusinessNow();
+  const today = businessNow.date;
+  const sameDayOpen = businessNow.sameDayOpen;
   if (pickupDate < today) {
     return { error: 'The pickup date cannot be in the past.' };
   }
@@ -207,6 +193,9 @@ const validateBooking = (payload: BookingPayload): { error?: string; booking?: V
   const pickupWindow = String(payload.pickupWindow || '');
   if (!pickupWindowTimes[pickupWindow]) {
     return { error: 'Please choose a valid pickup window.' };
+  }
+  if (isWindowTooSoon(pickupDate, pickupWindow, businessNow)) {
+    return { error: 'That pickup window starts too soon to book. Please choose a later window or another day.' };
   }
 
   if (payload.smsConsent !== true) {
@@ -256,6 +245,14 @@ const validateBooking = (payload: BookingPayload): { error?: string; booking?: V
   }
   if (addOnIds.has('rush') && !sameDayOpen) {
     return { error: 'Same-day rush pickup closes at 11 AM. Please remove the rush add-on.' };
+  }
+  // Same-day pickup is the rush service: today's date and the rush add-on
+  // always go together.
+  if (addOnIds.has('rush') && pickupDate !== today) {
+    return { error: 'The Same-Day Rush add-on only applies to pickups today. Remove it or choose today.' };
+  }
+  if (pickupDate === today && !addOnIds.has('rush')) {
+    return { error: 'Same-day pickup includes the Same-Day Rush add-on. Add it or choose another day.' };
   }
   const addOns: AddOnLine[] = Array.from(addOnIds).map(id => ({
     id,
@@ -463,6 +460,11 @@ const createCalendarEvent = async (
 // the customer after payment.
 const getBaseUrl = () => (process.env.SITE_URL || '').replace(/\/$/, '');
 
+// How long an unpaid checkout holds the pickup window. Stripe's minimum is 30
+// minutes; the extra minute absorbs clock differences. When the session
+// expires, the Stripe webhook releases the calendar hold.
+const CHECKOUT_HOLD_MINUTES = 31;
+
 const createCheckoutSession = async (
   bookingId: string,
   booking: ValidatedBooking,
@@ -501,6 +503,7 @@ const createCheckoutSession = async (
       customerName: booking.customerName,
       phone: booking.phone,
     },
+    expires_at: Math.floor(Date.now() / 1000) + (CHECKOUT_HOLD_MINUTES * 60),
     success_url: `${baseUrl}/?payment=success&booking_id=${bookingId}`,
     cancel_url: `${baseUrl}/?payment=cancelled&booking_id=${bookingId}`,
   });

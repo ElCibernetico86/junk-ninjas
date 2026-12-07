@@ -42,6 +42,87 @@ export const getWindowDateTimes = (date: string, windowId: string) => {
   };
 };
 
+// Same-day pickup (today's date, which always carries the rush add-on) can
+// only be booked before this hour, business time. Keep in sync with
+// SAME_DAY_CUTOFF_HOUR in src/App.tsx.
+export const SAME_DAY_CUTOFF_HOUR = 11;
+
+// A same-day window must start at least this far from now so a crew can
+// actually get there.
+export const SAME_DAY_LEAD_MINUTES = 120;
+
+// Current date (YYYY-MM-DD) and minutes since midnight in the business time
+// zone, independent of the server's own time zone.
+export const getBusinessNow = (now: Date = new Date()) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: googleCalendarTimeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const part = (type: string) => parts.find(p => p.type === type)?.value || '';
+  const minutes = (Number(part('hour')) * 60) + Number(part('minute'));
+
+  return {
+    date: `${part('year')}-${part('month')}-${part('day')}`,
+    minutes,
+    sameDayOpen: minutes < SAME_DAY_CUTOFF_HOUR * 60,
+  };
+};
+
+const windowStartMinutes = (windowId: string) => {
+  const [hours, minutes] = (pickupWindowTimes[windowId]?.start || '00:00').split(':').map(Number);
+  return (hours * 60) + minutes;
+};
+
+// True when a window on `date` can no longer be booked: same-day booking is
+// closed, or the window starts within the same-day lead time.
+export const isWindowTooSoon = (
+  date: string,
+  windowId: string,
+  businessNow = getBusinessNow(),
+) => {
+  if (date < businessNow.date) {
+    return true;
+  }
+  if (date > businessNow.date) {
+    return false;
+  }
+  if (!businessNow.sameDayOpen) {
+    return true;
+  }
+  return windowStartMinutes(windowId) < businessNow.minutes + SAME_DAY_LEAD_MINUTES;
+};
+
+// Deletes the calendar hold(s) created for a booking. Events are found by the
+// private bookingId property set when the booking was made.
+export const deleteBookingCalendarEvents = async (bookingId: string) => {
+  if (!googleCalendarId || !isGoogleCalendarConfigured()) {
+    return 0;
+  }
+
+  const calendar = getCalendarClient(['https://www.googleapis.com/auth/calendar.events']);
+  const { data } = await calendar.events.list({
+    calendarId: googleCalendarId,
+    privateExtendedProperty: [`bookingId=${bookingId}`],
+    showDeleted: false,
+    maxResults: 10,
+  });
+
+  let deleted = 0;
+  for (const event of data.items || []) {
+    if (event.id) {
+      await calendar.events.delete({ calendarId: googleCalendarId, eventId: event.id });
+      deleted += 1;
+    }
+  }
+
+  return deleted;
+};
+
 export const rangesOverlap = (
   firstStart: Date,
   firstEnd: Date,
