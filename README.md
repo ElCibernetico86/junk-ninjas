@@ -1,20 +1,35 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Junk Ninjas — Dallas Junk Removal
 
-# Run and deploy your AI Studio app
+Vite + React landing page with instant online booking, backed by Vercel
+serverless functions, Supabase (bookings + photo storage), Stripe Checkout,
+Resend email notifications, and optional Google Calendar availability.
 
-This contains everything you need to run your app locally.
+## Run locally
 
-View your app in AI Studio: https://ai.studio/apps/8db5b30e-f22a-4b0a-a0e8-63b74528bad5
+1. `npm install`
+2. Copy `.env.example` to `.env` and fill in the values (see comments in the file).
+3. `npm run dev` — frontend only. The `/api/*` functions run on Vercel
+   (`vercel dev` runs them locally if you have the Vercel CLI).
 
-## Run Locally
+## Checks
 
-**Prerequisites:**  Node.js
+- `npm run lint` — TypeScript check (`tsc --noEmit`)
+- `npm run build` — production build to `dist/`
 
+## Database migrations
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Run these in the Supabase SQL editor (in order) before deploying:
+
+1. `supabase-payment-status.sql`
+2. `supabase-sms-consent.sql`
+
+## Deploy notes
+
+- Set every variable from `.env.example` in Vercel Project Settings.
+  `SITE_URL` is required for Stripe checkout redirects.
+- Production domain is `https://junkninjasdfw.com` (set in `index.html`,
+  `public/sitemap.xml`, and `public/robots.txt`). Point `SITE_URL` at the
+  same domain.
+- Pricing lives in `api/bookings.ts` (`ITEM_PRICES` / `ADD_ON_PRICES`) and
+  must be kept in sync with the display prices in `src/App.tsx`
+  (`QUICK_ITEMS` / `VOLUME_PILES`). The server prices are authoritative.

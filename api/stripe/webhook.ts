@@ -62,6 +62,40 @@ export default async function handler(request: any, response: any) {
     const bookingId = session.metadata?.bookingId;
 
     if (bookingId) {
+      // Verify the amount actually paid matches the booking total before
+      // marking it paid (defense-in-depth against tampered checkouts).
+      const { data: booking, error: fetchError } = await supabase
+        .from('bookings')
+        .select('id, total')
+        .eq('id', bookingId)
+        .single();
+
+      if (fetchError || !booking) {
+        console.error('Stripe webhook: booking not found:', bookingId, fetchError);
+        return response.status(200).json({ received: true });
+      }
+
+      const expectedAmount = Math.round(Number(booking.total) * 100);
+      const paidAmount = session.amount_total;
+
+      if (typeof paidAmount !== 'number' || paidAmount !== expectedAmount) {
+        console.error('Stripe webhook: amount mismatch, flagging booking:', {
+          bookingId,
+          paidAmount,
+          expectedAmount,
+        });
+
+        await supabase
+          .from('bookings')
+          .update({
+            payment_status: 'failed',
+            notes: `PAYMENT AMOUNT MISMATCH: Stripe reported ${paidAmount ?? 'unknown'} cents, booking total is ${expectedAmount} cents. Review in Stripe before scheduling.`,
+          })
+          .eq('id', bookingId);
+
+        return response.status(200).json({ received: true });
+      }
+
       const { error } = await supabase
         .from('bookings')
         .update({

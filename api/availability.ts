@@ -148,10 +148,13 @@ export default async function handler(request: any, response: any) {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown availability error';
     console.error('Availability check failed:', error);
+
+    // Fail closed: when the calendar cannot be checked, do not offer windows
+    // that may already be booked. Customers can call/text instead.
     const windows: AvailabilityWindow[] = Object.entries(pickupWindowTimes).map(([id, window]) => ({
       id,
       label: window.label,
-      available: true,
+      available: false,
     }));
 
     return response.status(200).json({

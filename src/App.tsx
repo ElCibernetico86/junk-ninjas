@@ -208,7 +208,9 @@ const SERVICE_ZIPS = new Set([
   '75225', '75230', '75231', '75240', '75243', '75248', '75252', '75254', '75287',
 ]);
 
-const today = new Date().toISOString().slice(0, 10);
+// Today's date in the business time zone (Dallas), not UTC, so evening
+// customers can still pick same-day pickup. en-CA formats as YYYY-MM-DD.
+const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
 
 const fileToBookingPhoto = (file: File): Promise<BookingPhotoPayload> => (
   new Promise((resolve, reject) => {
@@ -781,7 +783,9 @@ const AdminDashboard = () => {
 };
 
 function BookingApp() {
-  const paymentResult = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('payment') : null;
+  const [paymentResult, setPaymentResult] = useState<string | null>(() => (
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('payment') : null
+  ));
   const [cart, setCart] = useState<CartItem[]>([]);
   const [rush, setRush] = useState(false);
   const [heavy, setHeavy] = useState(false);
@@ -794,8 +798,11 @@ function BookingApp() {
   const [submittedBookingId, setSubmittedBookingId] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [smsConsent, setSmsConsent] = useState(false);
+  const [honeypot, setHoneypot] = useState('');
   const [pickupWindows, setPickupWindows] = useState<AvailabilityWindow[]>(defaultPickupWindows);
   const [isCheckingAvailability, setIsCheckingAvailability] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState('');
   const [checkoutForm, setCheckoutForm] = useState<CheckoutForm>({
     customerName: '',
     phone: '',
@@ -860,11 +867,13 @@ function BookingApp() {
   useEffect(() => {
     if (!checkoutForm.pickupDate) {
       setPickupWindows(defaultPickupWindows);
+      setAvailabilityError('');
       return;
     }
 
     let isActive = true;
     setIsCheckingAvailability(true);
+    setAvailabilityError('');
 
     fetch(`/api/availability?date=${encodeURIComponent(checkoutForm.pickupDate)}`)
       .then(async response => {
@@ -882,6 +891,10 @@ function BookingApp() {
         const windows = Array.isArray(result.windows) ? result.windows : defaultPickupWindows;
         setPickupWindows(windows);
 
+        if (result.error) {
+          setAvailabilityError(`Live availability could not be verified for this date. Call/text ${BUSINESS_PHONE} to book.`);
+        }
+
         setCheckoutForm(prev => {
           const selectedWindow = windows.find((window: AvailabilityWindow) => window.id === prev.pickupWindow);
           return selectedWindow && !selectedWindow.available ? { ...prev, pickupWindow: '' } : prev;
@@ -892,8 +905,12 @@ function BookingApp() {
           return;
         }
 
-        console.warn('Availability check failed. Falling back to open windows.', error);
-        setPickupWindows(defaultPickupWindows);
+        // Fail closed: if availability cannot be checked, do not offer
+        // windows that may already be booked.
+        console.warn('Availability check failed. Blocking online window selection.', error);
+        setPickupWindows(defaultPickupWindows.map(window => ({ ...window, available: false })));
+        setAvailabilityError(`Availability could not be checked for this date. Call/text ${BUSINESS_PHONE} to book.`);
+        setCheckoutForm(prev => (prev.pickupWindow ? { ...prev, pickupWindow: '' } : prev));
       })
       .finally(() => {
         if (isActive) {
@@ -940,6 +957,10 @@ function BookingApp() {
         throw new Error('That pickup window is no longer available. Please choose another window.');
       }
 
+      if (!/^\d{5}$/.test(serviceZip)) {
+        throw new Error('Please enter a valid 5-digit ZIP code.');
+      }
+
       const photo = photoFile ? await fileToBookingPhoto(photoFile) : null;
       const response = await fetch('/api/bookings', {
         method: 'POST',
@@ -953,13 +974,16 @@ function BookingApp() {
           zip: serviceZip,
           pickupDate: checkoutForm.pickupDate,
           pickupWindow: checkoutForm.pickupWindow,
-          items: cart,
+          // The server recomputes all pricing from item IDs; `total` is sent
+          // only as a cross-check of what the customer saw.
+          items: cart.map(item => ({ id: item.id, quantity: item.quantity })),
           addOns: [
-            ...(rush ? [{ id: 'rush', name: 'Same-Day Rush Pickup', price: rushFee }] : []),
-            ...(heavy ? [{ id: 'heavy', name: 'Heavy Lifting', price: heavyFee }] : []),
+            ...(rush ? ['rush'] : []),
+            ...(heavy ? ['heavy'] : []),
           ],
-          subtotal,
           total,
+          smsConsent,
+          company: honeypot,
           photo,
         }),
       });
@@ -1010,10 +1034,20 @@ function BookingApp() {
       </nav>
 
       {paymentResult ? (
-        <div className={`fixed left-4 right-4 top-16 z-40 mx-auto max-w-3xl border px-4 py-3 text-sm font-bold shadow-2xl ${paymentResult === 'success' ? 'border-green-500/50 bg-green-500/15 text-green-200' : 'border-orange-500/50 bg-orange-500/15 text-orange-200'}`}>
-          {paymentResult === 'success'
-            ? 'Payment received. Your pickup request is saved and we will follow up by text.'
-            : 'Payment was not completed. Your request may still be saved, but the payment status will remain pending.'}
+        <div className={`fixed left-4 right-4 top-16 z-40 mx-auto flex max-w-3xl items-start justify-between gap-4 border px-4 py-3 text-sm font-bold shadow-2xl ${paymentResult === 'success' ? 'border-green-500/50 bg-green-500/15 text-green-200' : 'border-orange-500/50 bg-orange-500/15 text-orange-200'}`}>
+          <span>
+            {paymentResult === 'success'
+              ? 'Payment received. Your pickup request is saved and we will follow up by text.'
+              : `Payment was not completed, but your booking request was saved as unpaid. We will text you to confirm details, or call/text us at ${BUSINESS_PHONE}.`}
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss payment notice"
+            onClick={() => setPaymentResult(null)}
+            className="shrink-0 text-current opacity-70 transition-opacity hover:opacity-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       ) : null}
 
@@ -1561,6 +1595,11 @@ function BookingApp() {
                               <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
                                 Booked windows are disabled automatically.
                               </p>
+                              {availabilityError ? (
+                                <p className="text-[10px] font-bold uppercase tracking-widest text-orange-400">
+                                  {availabilityError}
+                                </p>
+                              ) : null}
                             </div>
                           ) : null}
                         </div>
@@ -1585,8 +1624,29 @@ function BookingApp() {
                       </div>
                     </div>
 
+                    {/* Honeypot: hidden from real users; bots that fill it are dropped server-side. */}
+                    <div className="hidden" aria-hidden="true">
+                      <label>
+                        Company
+                        <input
+                          type="text"
+                          name="company"
+                          tabIndex={-1}
+                          autoComplete="off"
+                          value={honeypot}
+                          onChange={e => setHoneypot(e.target.value)}
+                        />
+                      </label>
+                    </div>
+
                     <label className="flex items-start gap-3 border border-zinc-800 bg-black px-4 py-4 text-left">
-                      <input required type="checkbox" className="mt-1 h-5 w-5 shrink-0 accent-orange-500" />
+                      <input
+                        required
+                        type="checkbox"
+                        checked={smsConsent}
+                        onChange={e => setSmsConsent(e.target.checked)}
+                        className="mt-1 h-5 w-5 shrink-0 accent-orange-500"
+                      />
                       <span className="text-xs leading-relaxed text-zinc-400">
                         I agree that Junk Ninjas may call or text me at the number provided about this quote, pickup window, crew arrival, payment, and completion. Message and data rates may apply.
                       </span>
